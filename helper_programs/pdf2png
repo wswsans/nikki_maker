@@ -1,0 +1,42 @@
+#!/bin/bash
+# pdf2img pdf_name alias_name pdf_page
+# pdf_nameを1から$pdf_pageまで画像にする
+# pdfの場所にpng_outを置き, そこにpngを置く
+
+# $1: pdf_name
+# $2: alias_name(?)
+# $3: pdf_page
+
+if [ $# -lt 1 ];then
+    echo "Usage: $0 pdf_name (out_name) (pdf_page)";
+    exit 1
+fi
+
+if [ ! -e $1 ]; then
+	echo "File($1) Not Found"
+	exit
+fi
+
+# get page
+# page=`pdfinfo $1 | grep Pages | sed -e 's/Pages:           //g'`
+page=$3
+if [ -z "$3" ]; then
+	# echo "all page"
+	echo '\pdfoutput=1\pdfximage{'$1'}\message{Pages:\the\pdflastximagepages}\bye' | pdftex -draftmode | grep '^Pages:' | cut -d':' -f 2 | pbcopy; rm texput.log
+	page=$(pbpaste)
+fi
+echo "Page is "$page
+
+# pdf2png
+dirname=$(dirname $1)
+if [ -z $2 ]; then
+	pdfname=$(basename $1 .pdf)
+else
+	pdfname=$2
+fi
+mkdir $dirname/png_out/
+PDF2PNG_PATH="${PDF2PNG_PATH%/}/"
+for i in `seq 1 $page`; do
+    $PDF2PNG_PATH/pdf2png $1 --output $dirname/png_out/$pdfname"_"$i.png --page $i
+    echo "created at $dirname/png_out/$pdfname"_"$i.png"
+done

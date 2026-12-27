@@ -1,0 +1,173 @@
+#!/bin/bash
+
+#--- 初期設定
+# envに存在する config に従い, 進めていく
+if [ ! -s $NIKKI_CONFIG ]; then
+    echo "export NIKKI_CONFIG='Config Directory Path'"
+    exit
+fi
+# 変数設定
+# * PROGRAMS: nikki_makerフォルダ (自動設定)
+# * HELPERS: 分かち書き, 表音等のプログラムフォルダ (PROGRAMS/ 内部の名前)
+# * TEMPLATES: 下書き.md, 清書.tex等のフォルダ (PROGRAMS/ 内部の名前)
+# * OUTPUT: nikkiYYYYフォルダの置き場 (の親フォルダの方)
+# * EDITOR_CMD: エディタのコマンド
+# * MAXPAGE: ページ数の最大
+# JSONのものを回収する
+NIKKI_PATH="${NIKKI_CONFIG%/}/config_nikki.json"
+TWEET_PATH="${NIKKI_CONFIG%/}/config_tweet.json"
+
+if ! (cat $NIKKI_PATH | jq -r); then
+    echo "JSON File Load Failed"
+    exit
+fi
+
+PROGRAMS=$(cd $(dirname ${BASH_SOURCE:-$0}); pwd)
+HELPERS=$(cat $NIKKI_PATH | jq -r '.helpers')
+TEMPLATES=$(cat $NIKKI_PATH | jq -r '.template')
+OUTPUT=$(cat $NIKKI_PATH | jq -r '.output')
+MAXPAGE=$(cat $NIKKI_PATH | jq -r '.page')
+EDITOR_CMD=$(cat $NIKKI_PATH | jq -r '.editor')
+# ディレクトリにつなぐ
+HELPERS="${PROGRAMS%/}/${HELPERS}"
+TEMPLATES="${PROGRAMS%/}/${TEMPLATES}"
+
+#--- 日記の下準備
+# 日時設定
+# * YEAR: YY
+# * NUM: MMDD
+# * MONTH: MM
+# * DAY: DD
+export YEAR=$(date +'20%y')
+if [ $# -lt 1 ];then
+    # echo "Usage: $0 MMDD";
+    # exit 1
+    NUM=$(date +'%m%d')
+else
+    NUM=$1
+fi
+MONTH=$(echo ${NUM:0:2} | sed "s/0*\([0-9]*[0-9]$\)/\1/g")
+DAY=$(echo ${NUM:2:2} | sed "s/0*\([0-9]*[0-9]$\)/\1/g")
+
+# 一気にディレクトリ用変数定義する
+# OUTPUT/nikkiYYYY/M{MM}/MMDD
+OUTPUT_root="${OUTPUT%/}/nikki$YEAR"
+OUTPUT_month="${OUTPUT_root}/M${MONTH}"
+OUTPUT_day="${OUTPUT_month}/$NUM"
+# OUTPUT/nikkiYYYY/_nikki_img/M{MM}
+OUTPUT_img_root="${OUTPUT_root}/_nikki_img"
+OUTPUT_img_month="${OUTPUT_img_root}/M${MONTH}"
+# MAINFILE: あらゆるファイルの名称の共通部分
+MAINFILE="${OUTPUT_day}/$NUM"
+PNGFILE="nikki${YEAR}-${NUM}"
+
+# ディレクトリ作成
+# nikkiYYYY
+if [ ! -d $OUTPUT_root ]; then
+    echo "(0/3) Directory $OUTPUT_root does not exist. Making..."
+    mkdir $OUTPUT_root
+    mkdir $OUTPUT_img_root
+fi
+# nikkiYYYY/M{MM}
+if [ ! -d $OUTPUT_month ]; then
+    echo "(0/3) Directory $OUTPUT_month does not exist. Making..."
+    mkdir $OUTPUT_month
+    mkdir $OUTPUT_img_month
+fi
+# nikkiYYYY/M{MM}/MMDD
+if [ ! -d $OUTPUT_day ]; then
+    echo "(0/3) Directory $OUTPUT_day does not exist. Making..."
+    mkdir $OUTPUT_day
+fi
+# $TEMPLATES の中から, 下書き.md, 清書.texをコピー, その他必要なファイルを作成
+# 1. 清書: main.tex -> MMDD.tex
+cat $TEMPLATES/main.tex | sed -e "s/YYYY年 MM月 DD日/${YEAR}年 ${MONTH}月 ${DAY}日/g" > ${MAINFILE}.tex
+# 2. 下書き: origin.md
+if [ ! -f ${MAINFILE}_origin.md ]; then
+    echo "Copying ${MAINFILE}_origin.md"
+    cp $TEMPLATES/origin.md ${MAINFILE}_origin.md
+fi
+# 3. 分かち書き: edited.md, FLAGがtrueなら分かち書きを新規作成 (上書き)
+EDITFLAG=true
+yn="-"
+if [ -f ${MAINFILE}_edited.md ]; then
+    EDITFLAG=false
+    echo "File ${MAINFILE}_edited.md exists."
+else
+    touch ${MAINFILE}_edited.md
+fi
+# デフォルトはNで, 変更なし
+if [ -s ${MAINFILE}_edited.md ]; then
+    echo -en "(0/3) 分かち書きファイルをリセットしますか? (y/N)\n>>> " && read yn
+    if [ $yn = "y" ] || [ $yn = "Y" ]; then
+        echo "分かち書きファイルをリセットします"
+        EDITFLAG=true
+    fi
+else
+    echo "File ${MAINFILE}_edited.md is empty."
+fi
+#--- 書かせて, ビルド
+# 一旦全部開く
+shopt -s expand_aliases
+alias openEditor=$EDITOR_CMD
+
+openEditor ${MAINFILE}.tex ${MAINFILE}_edited.md ${MAINFILE}_origin.md
+# 一時的に, 全ての日記はこれだけにする
+# openEditor ${MAINFILE}_origin.md/
+# 編集待機
+# openEditor ${MAINFILE}_origin.md
+echo -en "(1/3) 完了したらエンターキーを押す\n>>> " && read
+# 表音チェック
+if $EDITFLAG || [ ! -s ${MAINFILE}_edited.md ]; then
+    # mecab -Owakati | 
+    # cat ${MAINFILE}_origin.md | mecab -Oyomi > ${MAINFILE}_edited.md
+    # python hyouon.py -f INPUT -o OUTPUT
+    python $HELPERS/hyouon.py -f ${MAINFILE}_origin.md -o ${MAINFILE}_edited.md
+fi
+openEditor ${MAINFILE}_edited.md
+echo -en "(2/3) 分かち書きや読みを修正したらエンターキーを押す\n>>> " && read
+# ビルド
+# 1. edited.mdの中身をJSON形式に変更後、それを上手い具合にtexに埋め, 結合
+# python md2latex.py INPUT.md TEMPLATE.tex >> OUTPUT
+python $HELPERS/md2latex.py -i ${MAINFILE}_edited.md -o ${MAINFILE}.tex -t $TEMPLATES/main.tex
+# 2. ページ確認
+page=$(($MAXPAGE+1)) # $page > $MAXPAGE を最初に満たす必要があるため
+while [[ $page -gt $MAXPAGE ]]; do
+    openEditor ${MAINFILE}.tex
+    echo -en "(3/3) ビルドしたらエンターキーを押す\n>>> " && read
+    # ページ数取得
+    echo '\pdfoutput=1\pdfximage{'${MAINFILE}.pdf'}\message{Pages:\the\pdflastximagepages}\bye' | pdftex -draftmode | grep '^Pages:' | cut -d':' -f 2 | pbcopy; rm texput.log
+    page=$(pbpaste)
+    if [[ $page -gt $MAXPAGE ]]; then
+        echo "$((MAXPAGE+1))枚以上あります"
+    fi
+done
+
+#--- 最後の仕上げ
+# pdf2png
+$HELPERS/pdf2png ${MAINFILE}.pdf nikki$YEAR-$NUM
+# 直接書くならこう
+# pdf2png ${MAINFILE}.pdf --output $MAINDIR/png_out/repo$YEAR-$NUM\_1.png --page 1
+for ((i=1; i <= $page; i++)); do
+    # 一段下げる
+    PNGFILE_FULL=${PNGFILE}_${i}.png
+    mv $OUTPUT_day/png_out/${PNGFILE_FULL} $OUTPUT_day/${PNGFILE_FULL}
+    ln ${OUTPUT_day}/${PNGFILE_FULL} ${OUTPUT_img_month}/${PNGFILE_FULL}
+done
+rmdir $OUTPUT_day/png_out/
+echo ""
+for ((i=1; i <= $page; i++)); do
+    PNGFILE_FULL=${PNGFILE}_${i}.png
+    echo "linked at ${OUTPUT_img_month}/${PNGFILE_FULL}"
+done
+echo "work directory: ${OUTPUT_day}"
+echo "日記${YEAR}-${NUM}"
+# ツイート確認
+# Twitter API v2のフリー版が消え去ったことにより, 自動ツイートができなくなった
+# やろうと思えばやれるが(Chromium等によるゴリ押し), それほどの労力を割くほどではないので諦める
+# echo -en "ツイートしますか? (Y/n)\n>>> " && read yn
+# if [ $yn = "n" ] || [ $yn = "N" ]; then
+#     exit 0
+# fi
+# python $HELPERS/tweet.py "日記$YEAR-$NUM" -i $OUTPUT/nikki$YEAR-$NUM\_1.png -c $TWEET_PATH
+
